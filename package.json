@@ -1,0 +1,46 @@
+{
+  "name": "@mike10010100/skymatch",
+  "version": "0.1.0",
+  "description": "Zero-server decentralized ATProto (Bluesky) matchmaking, public server browser, quick-play auto-merge, and WebRTC signaling SDK with built-in anti-cheat and latency telemetry primitives.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "lexicons",
+    "SPEC.md",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src tests",
+    "format": "biome format --write src tests",
+    "format:check": "biome format src tests",
+    "test": "vitest run tests",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build"
+  },
+  "keywords": [
+    "atproto",
+    "bluesky",
+    "matchmaking",
+    "webrtc",
+    "p2p",
+    "multiplayer",
+    "gamedev",
+    "jetstream"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^26.6.12",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

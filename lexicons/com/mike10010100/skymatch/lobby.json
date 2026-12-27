@@ -1,0 +1,144 @@
+{
+  "lexicon": 1,
+  "id": "com.mike10010100.skymatch.lobby",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An ephemeral live multiplayer lobby or dedicated server advertisement stored on the host's ATProto PDS.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": [
+          "gameId",
+          "protocolVersion",
+          "roomId",
+          "hostHandle",
+          "visibility",
+          "transport",
+          "mode",
+          "mapId",
+          "playerCount",
+          "maxPlayers",
+          "joinInProgress",
+          "status",
+          "createdAt",
+          "heartbeatAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "gameId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Canonical game identifier (e.g. 'blueplate', 'bluesky-circuit', 'iron-horses')."
+          },
+          "protocolVersion": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "Semantic protocol/netcode version string for compatibility filtering (e.g. '1.0')."
+          },
+          "roomId": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Human-readable room code (e.g. 'BP-4K9A')."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "Optional custom room title shown in public server browsers."
+          },
+          "hostHandle": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Display handle of the lobby host or dedicated server account."
+          },
+          "visibility": {
+            "type": "string",
+            "knownValues": ["public", "followers", "mutuals", "unlisted"],
+            "description": "Who may discover and join this room."
+          },
+          "transport": {
+            "type": "string",
+            "knownValues": ["webrtc-star", "webrtc-mesh", "dedicated-ws", "dedicated-wt"],
+            "description": "Real-time gameplay transport topology."
+          },
+          "serverUrl": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 256,
+            "description": "Optional wss:// or https:// endpoint when transport is dedicated-ws or dedicated-wt."
+          },
+          "region": {
+            "type": "string",
+            "maxLength": 24,
+            "description": "Geographic routing hint (e.g. 'na-east', 'na-west', 'eu-west', 'ap-east', 'oce', 'global')."
+          },
+          "mode": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Game mode slug (e.g. 'ctf', 'rabbit', 'tdm', 'arena', 'race')."
+          },
+          "mapId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Canonical map/track identifier."
+          },
+          "mapUri": {
+            "type": "string",
+            "format": "at-uri",
+            "maxLength": 256,
+            "description": "Optional AT-URI pointing to a user-created PDS map/track record."
+          },
+          "playerCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 128
+          },
+          "maxPlayers": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 128
+          },
+          "botCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "joinInProgress": {
+            "type": "boolean",
+            "description": "Whether peers may join after status transitions to in_match."
+          },
+          "status": {
+            "type": "string",
+            "knownValues": ["waiting", "in_match", "ending"]
+          },
+          "quickPlay": {
+            "type": "boolean",
+            "description": "True when created via leaderless Quick Play (eligible for DID-ordered auto-merge)."
+          },
+          "ranked": {
+            "type": "boolean",
+            "description": "Advisory flag; ranked credibility requires verified dedicated-server DID or co-signed digests."
+          },
+          "meta": {
+            "type": "unknown",
+            "description": "Open game-specific lobby metadata (e.g., ruleset, team counts, CC tier)."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "heartbeatAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Updated every ~30s while active; discovery browsers treat heartbeats older than 90s as stale."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Hard expiration timestamp."
+          }
+        }
+      }
+    }
+  }
+}

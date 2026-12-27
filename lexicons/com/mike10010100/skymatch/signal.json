@@ -1,0 +1,50 @@
+{
+  "lexicon": 1,
+  "id": "com.mike10010100.skymatch.signal",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An ephemeral WebRTC SDP offer/answer signaling record stored on a peer's ATProto PDS and deleted immediately once the WebRTC DataChannel opens.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["gameId", "lobbyUri", "targetDid", "kind", "senderHandle", "sdp", "createdAt"],
+        "properties": {
+          "gameId": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "lobbyUri": {
+            "type": "string",
+            "format": "at-uri",
+            "maxLength": 256
+          },
+          "targetDid": {
+            "type": "string",
+            "format": "did",
+            "maxLength": 128
+          },
+          "kind": {
+            "type": "string",
+            "knownValues": ["join_offer", "host_answer"]
+          },
+          "senderHandle": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "sdp": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "meta": {
+            "type": "unknown"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    }
+  }
+}
