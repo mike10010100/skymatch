@@ -27,6 +27,7 @@ export interface SkyMatchEndpoints {
   publicAppViewUrl?: string;
   plcDirectoryUrl?: string;
   appViewUrl?: string;
+  pdsOverrideUrl?: string;
   allowLocalPds?: boolean;
   iceServers?: RTCIceServer[];
 }

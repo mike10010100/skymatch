@@ -4,6 +4,7 @@ import {
   buildBlueskyMatchInvitePost,
   decodeManualSignalCode,
   encodeManualSignalCode,
+  fetchAtUriLobbyRecord,
   HostPhysicsWatchdog,
   InputRateLimiter,
   isNewerSeq16,
@@ -13,6 +14,7 @@ import {
   pickBestQuickPlayLobby,
   QuickPlayMatcher,
   RedundantInputFilter,
+  resolvePdsEndpoint,
   SKYMATCH_LOBBY_NSID,
   shouldYieldQuickPlay,
   validateLobbyRecord,
@@ -287,5 +289,90 @@ describe('skymatch low-latency sync & anti-cheat primitives', () => {
       bytes.subarray(post.facets[0].index.byteStart, post.facets[0].index.byteEnd),
     );
     expect(sliced).toBe(url);
+  });
+
+  it('supports pdsOverrideUrl, empty slingshotUrl, #race= manual codes, and QuickPlay active-peer protection', async () => {
+    // 1. pdsOverrideUrl + empty slingshotUrl resolves locally without hitting public Slingshot/PLC
+    const seenUrls: string[] = [];
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      seenUrls.push(String(input));
+      return new Response(
+        JSON.stringify({ value: makeValidLobby({ gameId: 'bluesky-circuit' }) }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    }) as unknown as typeof fetch;
+
+    const pds = await resolvePdsEndpoint(
+      'did:plc:localtest',
+      { pdsOverrideUrl: 'http://127.0.0.1:9999/', slingshotUrl: '', allowLocalPds: true },
+      mockFetch,
+    );
+    expect(pds).toBe('http://127.0.0.1:9999');
+
+    const fetched = await fetchAtUriLobbyRecord(
+      `at://did:plc:localtest/${SKYMATCH_LOBBY_NSID}/3lroom1`,
+      { pdsOverrideUrl: 'http://127.0.0.1:9999', slingshotUrl: '', allowLocalPds: true },
+      mockFetch,
+    );
+    expect(fetched?.record.gameId).toBe('bluesky-circuit');
+    expect(seenUrls.every((u) => u.startsWith('http://127.0.0.1:9999/'))).toBe(true);
+
+    // 2. #race=SKM1:... fragment decodes cleanly alongside #match=SKM1:...
+    const code = await encodeManualSignalCode({
+      v: 1,
+      kind: 'offer',
+      gameId: 'bluesky-circuit',
+      protocolVersion: '1.0',
+      roomId: 'BSC-1234',
+      handle: 'mike10010100.com',
+      sdp: 'v=0\r\ns=-\r\n',
+    });
+    const dec = await decodeManualSignalCode(`https://circuit.mike10010100.com/#race=${code}`);
+    expect(dec.gameId).toBe('bluesky-circuit');
+    expect(dec.roomId).toBe('BSC-1234');
+
+    // 3. QuickPlayMatcher does NOT abort host if a peer already connected during mergeWindowMs
+    const emptyFetch = (async () =>
+      new Response(JSON.stringify({ repos: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as unknown as typeof fetch;
+    const browser = new LobbyBrowser({ fetchImpl: emptyFetch });
+    const matcher = new QuickPlayMatcher(browser, 60);
+    let aborted = false;
+    setTimeout(() => {
+      browser.handleJetstreamFrame(
+        JSON.stringify({
+          did: 'did:plc:aaa-lower',
+          kind: 'commit',
+          commit: {
+            collection: SKYMATCH_LOBBY_NSID,
+            rkey: 'tid2',
+            operation: 'create',
+            record: makeValidLobby({
+              gameId: 'bluesky-circuit',
+              quickPlay: true,
+              status: 'waiting',
+              playerCount: 1,
+            }),
+          },
+        }),
+      );
+    }, 15);
+    const qpRes = await matcher.findOrHost({
+      localDid: 'did:plc:zzz-higher',
+      filter: { gameId: 'bluesky-circuit', mode: 'ctf', region: 'na-east' },
+      onHost: async () => {},
+      onAbortHost: async () => {
+        aborted = true;
+      },
+      onJoin: async () => {},
+      hasConnectedPeers: () => true,
+    });
+    expect(aborted).toBe(false);
+    expect(qpRes.action).toBe('hosted_new');
   });
 });

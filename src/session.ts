@@ -57,7 +57,7 @@ interface PeerLink {
 
 interface InternalEnvelope {
   __skymatch: true;
-  kind: 'hello' | 'lobby_state' | 'ping' | 'pong' | 'host_migrate' | 'app';
+  kind: 'hello' | 'peer_update' | 'lobby_state' | 'ping' | 'pong' | 'host_migrate' | 'app';
   payload?: unknown;
 }
 
@@ -108,6 +108,7 @@ export interface HostLobbyOptions {
   quickPlay?: boolean;
   meta?: Record<string, unknown>;
   inviteBaseUrl?: string;
+  inviteHashParam?: string;
 }
 
 /**
@@ -151,6 +152,7 @@ export class SkyMatchSession {
   private processedSignalUris = new Set<string>();
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private lastLobbyBroadcastMs = 0;
   private nextSlotCounter = 1;
 
   constructor(opts: {
@@ -170,7 +172,7 @@ export class SkyMatchSession {
     this.iceServers = opts.endpoints?.iceServers ?? DEFAULT_ICE_SERVERS;
     this.webSocketCtor =
       opts.webSocketCtor ?? (typeof WebSocket !== 'undefined' ? WebSocket : undefined);
-    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.fetchImpl = opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   getRole(): SessionRole {
@@ -184,10 +186,13 @@ export class SkyMatchSession {
   getSnapshot(): SessionSnapshot {
     const peers = this.buildPeerList();
     const remoteConnected = peers.filter((p) => p.slot !== this.localSlot && p.connected);
+    const myEntry = peers.find((p) => p.slot === this.localSlot);
     const avgRtt =
-      remoteConnected.length > 0
-        ? Math.round(remoteConnected.reduce((s, p) => s + p.rttMs, 0) / remoteConnected.length)
-        : 0;
+      this.role === 'guest' && myEntry && myEntry.rttMs > 0
+        ? myEntry.rttMs
+        : remoteConnected.length > 0
+          ? Math.round(remoteConnected.reduce((s, p) => s + p.rttMs, 0) / remoteConnected.length)
+          : 0;
     return {
       role: this.role,
       gameId: this.gameId,
@@ -259,6 +264,21 @@ export class SkyMatchSession {
     return list;
   }
 
+  private allocateFreeSlot(): number {
+    const maxSlots = Math.max(2, this.lobby?.maxPlayers ?? 16);
+    const used = new Set<number>([0]);
+    for (const link of this.links.values()) {
+      used.add(link.slot);
+    }
+    if (this.pendingManualLink) {
+      used.add(this.pendingManualLink.slot);
+    }
+    for (let slot = 1; slot < maxSlots; slot++) {
+      if (!used.has(slot)) return slot;
+    }
+    return this.nextSlotCounter++;
+  }
+
   // ==================== HOSTING ====================
 
   async hostAtprotoLobby(
@@ -316,7 +336,8 @@ export class SkyMatchSession {
       (typeof window !== 'undefined'
         ? window.location.origin + window.location.pathname
         : 'https://example.com/');
-    this.inviteUrl = `${base}#match=${encodeURIComponent(created.uri)}`;
+    const hashParam = opts.inviteHashParam ?? 'match';
+    this.inviteUrl = `${base}#${hashParam}=${encodeURIComponent(created.uri)}`;
     this.signalingState = 'Live on ATProto Jetstream — accepting peers';
 
     await this.openSignalingJetstream();
@@ -327,7 +348,22 @@ export class SkyMatchSession {
   }
 
   async updateLobbyStatus(
-    patch: Partial<Pick<LobbyRecord, 'status' | 'mapId' | 'mode' | 'botCount' | 'meta'>>,
+    patch: Partial<
+      Pick<
+        LobbyRecord,
+        | 'status'
+        | 'mapId'
+        | 'mapUri'
+        | 'mode'
+        | 'botCount'
+        | 'meta'
+        | 'visibility'
+        | 'title'
+        | 'region'
+        | 'joinInProgress'
+        | 'maxPlayers'
+      >
+    >,
   ): Promise<void> {
     if (this.role !== 'host' || !this.lobby) return;
     const connectedHumans = 1 + Array.from(this.links.values()).filter((l) => l.connected).length;
@@ -337,7 +373,7 @@ export class SkyMatchSession {
       playerCount: connectedHumans,
       heartbeatAt: new Date().toISOString(),
     };
-    this.broadcastLobbyState();
+    this.broadcastLobbyState(true);
     this.emitState();
     if (this.lobbyRkey && this.adapter.putRecord) {
       await this.adapter
@@ -347,6 +383,42 @@ export class SkyMatchSession {
           this.lobby as unknown as Record<string, unknown>,
         )
         .catch(() => {});
+    }
+  }
+
+  updateLocalMeta(meta: Record<string, unknown>): void {
+    this.localMeta = { ...this.localMeta, ...meta };
+    if (this.role === 'host') {
+      this.broadcastLobbyState(true);
+    } else if (this.role === 'guest') {
+      this.sendPeerUpdateToHost();
+    }
+    this.emitState();
+  }
+
+  setLocalReady(ready: boolean): void {
+    this.localReady = ready;
+    if (this.role === 'host') {
+      this.broadcastLobbyState(true);
+    } else if (this.role === 'guest') {
+      this.sendPeerUpdateToHost();
+    }
+    this.emitState();
+  }
+
+  private sendPeerUpdateToHost(): void {
+    for (const link of this.links.values()) {
+      if (link.isHost) {
+        this.sendInternalControl(link, {
+          __skymatch: true,
+          kind: 'peer_update',
+          payload: {
+            handle: this.localHandle,
+            ready: this.localReady,
+            meta: this.localMeta,
+          },
+        });
+      }
     }
   }
 
@@ -394,7 +466,7 @@ export class SkyMatchSession {
       this.pendingManualLink = null;
     }
 
-    const slot = this.nextSlotCounter++;
+    const slot = this.allocateFreeSlot();
     const peerId = makePeerId();
     const pc = this.createPeerConnection(peerId);
     const controlDc = pc.createDataChannel('control', { ordered: true });
@@ -535,6 +607,25 @@ export class SkyMatchSession {
 
     this.role = 'guest';
     this.localSlot = 1;
+    const nowIso = new Date().toISOString();
+    this.lobby = {
+      gameId: env.gameId,
+      protocolVersion: env.protocolVersion,
+      roomId: env.roomId,
+      hostHandle: env.handle,
+      visibility: 'unlisted',
+      transport: 'webrtc-star',
+      mode: env.mode ?? 'default',
+      mapId: env.mapId ?? 'default',
+      playerCount: 1,
+      maxPlayers: 8,
+      joinInProgress: true,
+      status: 'waiting',
+      meta: env.meta,
+      createdAt: nowIso,
+      heartbeatAt: nowIso,
+      expiresAt: new Date(Date.now() + LOBBY_TTL_MS).toISOString(),
+    };
     const hostPeerId = `host-${env.roomId}`;
     const pc = this.createPeerConnection(hostPeerId);
     const hostLink = this.makeLink(hostPeerId, 0, env.handle, true, pc, null, null, env.did);
@@ -582,9 +673,30 @@ export class SkyMatchSession {
     }
   }
 
+  broadcastAppControlExcept(payload: unknown, excludeSlot: number): void {
+    const env: InternalEnvelope = { __skymatch: true, kind: 'app', payload };
+    for (const link of this.links.values()) {
+      if (link.slot === excludeSlot) continue;
+      this.sendInternalControl(link, env);
+    }
+  }
+
   sendRealtimeBinary(buffer: ArrayBuffer, targetSlot?: number): void {
     for (const link of this.links.values()) {
       if (targetSlot !== undefined && link.slot !== targetSlot) continue;
+      if (link.realtimeDc && link.realtimeDc.readyState === 'open') {
+        try {
+          link.realtimeDc.send(buffer);
+        } catch {
+          // Drop cleanly on SCTP backpressure
+        }
+      }
+    }
+  }
+
+  broadcastRealtimeBinaryExcept(buffer: ArrayBuffer, excludeSlot: number): void {
+    for (const link of this.links.values()) {
+      if (link.slot === excludeSlot) continue;
       if (link.realtimeDc && link.realtimeDc.readyState === 'open') {
         try {
           link.realtimeDc.send(buffer);
@@ -768,7 +880,20 @@ export class SkyMatchSession {
             if (typeof p.avatar === 'string')
               link.avatar = sanitizeAvatarUrl(p.avatar) ?? link.avatar;
             if (p.meta && typeof p.meta === 'object') link.meta = p.meta as Record<string, unknown>;
-            this.broadcastLobbyState();
+            this.broadcastLobbyState(true);
+            this.emitState();
+          }
+          return;
+        case 'peer_update':
+          if (this.role === 'host' && env.payload && typeof env.payload === 'object') {
+            const p = env.payload as Record<string, unknown>;
+            if (typeof p.handle === 'string')
+              link.handle = sanitizeHandle(p.handle, 48) || link.handle;
+            if (typeof p.ready === 'boolean') link.ready = p.ready;
+            if (p.meta && typeof p.meta === 'object') {
+              link.meta = { ...link.meta, ...(p.meta as Record<string, unknown>) };
+            }
+            this.broadcastLobbyState(true);
             this.emitState();
           }
           return;
@@ -779,12 +904,19 @@ export class SkyMatchSession {
             env.payload &&
             typeof env.payload === 'object'
           ) {
-            const p = env.payload as { yourSlot?: number; peers?: PeerSummary[] };
+            const p = env.payload as {
+              yourSlot?: number;
+              peers?: PeerSummary[];
+              lobby?: LobbyRecord;
+            };
             if (typeof p.yourSlot === 'number' && Number.isInteger(p.yourSlot)) {
               this.localSlot = p.yourSlot;
             }
             if (Array.isArray(p.peers)) {
               this.guestRemotePeers = p.peers.slice(0, 64);
+            }
+            if (p.lobby && typeof p.lobby === 'object') {
+              this.lobby = { ...p.lobby };
             }
             this.emitState();
           }
@@ -804,6 +936,9 @@ export class SkyMatchSession {
             if (link.lastPingT0 === t0) {
               link.lastPingT0 = undefined;
               link.jitter.recordRttSample(performance.now() - t0);
+              if (this.role === 'host') {
+                this.broadcastLobbyState(false);
+              }
               this.emitState();
             }
           }
@@ -878,8 +1013,11 @@ export class SkyMatchSession {
     }
   }
 
-  private broadcastLobbyState(): void {
+  private broadcastLobbyState(immediate = true): void {
     if (this.role !== 'host') return;
+    const now = Date.now();
+    if (!immediate && now - this.lastLobbyBroadcastMs < 1000) return;
+    this.lastLobbyBroadcastMs = now;
     const peers = this.buildPeerList();
     if (this.lobby) {
       this.lobby.playerCount = peers.filter((p) => p.connected).length;
@@ -888,7 +1026,7 @@ export class SkyMatchSession {
       this.sendInternalControl(link, {
         __skymatch: true,
         kind: 'lobby_state',
-        payload: { yourSlot: link.slot, peers },
+        payload: { yourSlot: link.slot, peers, lobby: this.lobby },
       });
     }
   }
@@ -1018,7 +1156,7 @@ export class SkyMatchSession {
       const peerId = `guest-${guestDid}`;
       if (this.links.has(peerId)) return;
 
-      const slot = this.nextSlotCounter++;
+      const slot = this.allocateFreeSlot();
       const pc = this.createPeerConnection(peerId);
       const senderHandle = typeof record.senderHandle === 'string' ? record.senderHandle : guestDid;
       const link = this.makeLink(peerId, slot, senderHandle, false, pc, null, null, guestDid);

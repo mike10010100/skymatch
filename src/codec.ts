@@ -307,7 +307,7 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
     throw new Error('Invite code exceeds maximum allowed length');
   }
   let cleaned = rawInput.trim();
-  const hashMatch = cleaned.match(/#?match=((?:SKM1:|SKMA1:)[A-Za-z0-9_-]+)/i);
+  const hashMatch = cleaned.match(/#?(?:match|race)=((?:SKM1:|SKMA1:)[A-Za-z0-9_-]+)/i);
   if (hashMatch) cleaned = hashMatch[1];
 
   const isOffer = cleaned.startsWith(MANUAL_OFFER_PREFIX);

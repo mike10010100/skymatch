@@ -85,29 +85,41 @@ export function sortDiscoveredLobbies(
   });
 }
 
+const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 export async function resolvePdsEndpoint(
   did: string,
   endpoints: SkyMatchEndpoints = {},
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = defaultFetch,
 ): Promise<string | null> {
+  if (
+    endpoints.pdsOverrideUrl &&
+    isSafePublicUrl(endpoints.pdsOverrideUrl, Boolean(endpoints.allowLocalPds))
+  ) {
+    return endpoints.pdsOverrideUrl.replace(/\/+$/, '');
+  }
+
   const slingshot = (endpoints.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
-  try {
-    const res = await fetchImpl(
-      `${slingshot}/xrpc/com.bad-example.identity.resolveMiniDoc?identifier=${encodeURIComponent(did)}`,
-      { signal: AbortSignal.timeout(4500) },
-    );
-    if (res.ok) {
-      const doc = await readBoundedJson<{ pds?: string }>(res, 32 * 1024);
-      if (doc.pds && isSafePublicUrl(doc.pds, Boolean(endpoints.allowLocalPds))) {
-        return doc.pds.replace(/\/+$/, '');
+  if (slingshot) {
+    try {
+      const res = await fetchImpl(
+        `${slingshot}/xrpc/com.bad-example.identity.resolveMiniDoc?identifier=${encodeURIComponent(did)}`,
+        { signal: AbortSignal.timeout(4500) },
+      );
+      if (res.ok) {
+        const doc = await readBoundedJson<{ pds?: string }>(res, 32 * 1024);
+        if (doc.pds && isSafePublicUrl(doc.pds, Boolean(endpoints.allowLocalPds))) {
+          return doc.pds.replace(/\/+$/, '');
+        }
       }
+    } catch {
+      // Fall through to PLC / did:web
     }
-  } catch {
-    // Fall through to PLC / did:web
   }
 
   if (did.startsWith('did:plc:')) {
     const plc = (endpoints.plcDirectoryUrl ?? DEFAULT_PLC_DIRECTORY).replace(/\/+$/, '');
+    if (!plc) return null;
     try {
       const res = await fetchImpl(`${plc}/${encodeURIComponent(did)}`, {
         signal: AbortSignal.timeout(5000),
@@ -136,7 +148,7 @@ export async function resolvePdsEndpoint(
 export async function fetchAtUriLobbyRecord(
   atUri: string,
   endpoints: SkyMatchEndpoints = {},
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = defaultFetch,
 ): Promise<{ did: string; rkey: string; record: LobbyRecord } | null> {
   const parsed = parseAtUri(atUri);
   if (!parsed || parsed.collection !== SKYMATCH_LOBBY_NSID) return null;
@@ -149,17 +161,19 @@ export async function fetchAtUriLobbyRecord(
 
   // Fast edge cache via Slingshot first
   const slingshot = (endpoints.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
-  try {
-    const res = await fetchImpl(`${slingshot}/xrpc/com.atproto.repo.getRecord?${qs.toString()}`, {
-      signal: AbortSignal.timeout(4500),
-    });
-    if (res.ok) {
-      const data = await readBoundedJson<{ value?: unknown }>(res, 64 * 1024);
-      const valid = validateLobbyRecord(data.value, Boolean(endpoints.allowLocalPds));
-      if (valid) return { did: parsed.did, rkey: parsed.rkey, record: valid };
+  if (slingshot) {
+    try {
+      const res = await fetchImpl(`${slingshot}/xrpc/com.atproto.repo.getRecord?${qs.toString()}`, {
+        signal: AbortSignal.timeout(4500),
+      });
+      if (res.ok) {
+        const data = await readBoundedJson<{ value?: unknown }>(res, 64 * 1024);
+        const valid = validateLobbyRecord(data.value, Boolean(endpoints.allowLocalPds));
+        if (valid) return { did: parsed.did, rkey: parsed.rkey, record: valid };
+      }
+    } catch {
+      // Fall back to direct PDS
     }
-  } catch {
-    // Fall back to direct PDS
   }
 
   const pds = await resolvePdsEndpoint(parsed.did, endpoints, fetchImpl);
@@ -196,7 +210,7 @@ export class LobbyBrowser {
     this.heartbeatStaleMs = opts?.heartbeatStaleMs ?? DEFAULT_HEARTBEAT_STALE_MS;
     this.followDids = opts?.followDids ?? new Set<string>();
     this.blockedDids = opts?.blockedDids ?? new Set<string>();
-    this.fetchImpl = opts?.fetchImpl ?? fetch;
+    this.fetchImpl = opts?.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.webSocketCtor =
       opts?.webSocketCtor ?? (typeof WebSocket !== 'undefined' ? WebSocket : undefined);
   }
@@ -385,8 +399,16 @@ export class LobbyBrowser {
     }
   }
 
+  isLiveStreaming(): boolean {
+    return (
+      this.ws !== null &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    );
+  }
+
   startLiveStream(): void {
     if (!this.webSocketCtor) return;
+    if (this.isLiveStreaming()) return;
     this.stopLiveStream();
     const base = this.endpoints.jetstreamUrl ?? DEFAULT_JETSTREAM_URL;
     if (!base) return;
@@ -396,6 +418,9 @@ export class LobbyBrowser {
     this.ws = ws;
     ws.addEventListener('message', (ev) => {
       this.handleJetstreamFrame(String(ev.data));
+    });
+    ws.addEventListener('close', () => {
+      if (this.ws === ws) this.ws = null;
     });
   }
 

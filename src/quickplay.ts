@@ -58,6 +58,7 @@ export class QuickPlayMatcher {
     onJoin: (lobby: DiscoveredLobby) => Promise<void>;
     onHost: () => Promise<void>;
     onAbortHost: () => Promise<void>;
+    hasConnectedPeers?: () => boolean;
   }): Promise<QuickPlayResult> {
     const existing = await this.browser
       .refresh(params.filter)
@@ -81,6 +82,10 @@ export class QuickPlayMatcher {
         resolve(target);
       };
       const check = (lobbies: DiscoveredLobby[]) => {
+        if (params.hasConnectedPeers?.()) {
+          finish(null);
+          return;
+        }
         const rival = lobbies.find(
           (l) =>
             l.hostDid !== params.localDid &&
@@ -95,7 +100,7 @@ export class QuickPlayMatcher {
       check(this.browser.getLobbies(params.filter));
     });
 
-    if (mergeTarget) {
+    if (mergeTarget && !params.hasConnectedPeers?.()) {
       await params.onAbortHost();
       await params.onJoin(mergeTarget);
       return { action: 'merged_into_peer', lobby: mergeTarget };
